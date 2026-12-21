@@ -46,7 +46,9 @@ public static class XmlDocumentationReader
             {
                 try
                 {
-                    xDoc = XDocument.Load( path );
+                    // The white space between two inline elements ("<c>a</c> <c>b</c>") is kept: DocumentationTextBuilder
+                    // needs it.
+                    xDoc = XDocument.Load( path, LoadOptions.PreserveWhitespace );
                     cache?.Add( keyCache, xDoc );
                 }
                 catch( Exception ex )

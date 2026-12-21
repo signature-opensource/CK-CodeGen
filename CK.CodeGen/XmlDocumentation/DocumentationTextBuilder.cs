@@ -13,10 +13,12 @@ namespace CK.CodeGen;
 
 /// <summary>
 /// Builds a Markdown text from C# Xml documentation (see <see cref="XmlDocumentationReader"/>): &lt;c&gt; and
-/// &lt;code&gt; become ` and ``` markers, &lt;para&gt; a blank line, the code references (&lt;see&gt;, &lt;seealso&gt;)
-/// are handled by a <see cref="CodeRefHandler"/>, &lt;paramref&gt; and &lt;typeparamref&gt; become their name, the other
-/// elements are "transparent". The common white space prefix of the lines is removed and consecutive empty lines are
-/// collapsed.
+/// &lt;code&gt; become ` and ``` markers, &lt;para&gt; a paragraph (blank lines around it), the code references (&lt;see&gt;,
+/// &lt;seealso&gt;) are handled by a <see cref="CodeRefHandler"/>, &lt;paramref&gt; and &lt;typeparamref&gt; become their
+/// name, &lt;b&gt;/&lt;strong&gt; and &lt;i&gt;/&lt;em&gt; become ** and * markers, &lt;a href="..."&gt; a link, &lt;u&gt;
+/// its text, &lt;list&gt; a bullet or numbered list (an &lt;item&gt; with a &lt;term&gt; and a &lt;description&gt; is
+/// "**term**: description", the continuation lines of an item are indented). The other elements are "transparent". The
+/// common white space prefix of the lines is removed and consecutive empty lines are collapsed.
 /// <para>
 /// The lines may be prefixed (<see cref="DocumentationTextBuilder(string, string)"/>): a TypeScript comment is a
 /// "/**" header and " * " prefixed lines, for instance.
@@ -27,6 +29,8 @@ public sealed partial class DocumentationTextBuilder
     readonly StringBuilder _b;
     readonly string _header;
     readonly string _linePrefix;
+    // The indentation of the lines of a list item (after the line prefix).
+    string _indent;
     int _removeGetOrSetPrefix;
     bool _lastLineIsEmpty;
     bool _waitingForNewline;
@@ -66,6 +70,7 @@ public sealed partial class DocumentationTextBuilder
         Throw.CheckNotNullArgument( linePrefix );
         _header = header;
         _linePrefix = linePrefix;
+        _indent = string.Empty;
         _b = new StringBuilder( header );
         _waitingForNewline = header.Length > 0;
     }
@@ -88,6 +93,7 @@ public sealed partial class DocumentationTextBuilder
     public DocumentationTextBuilder Reset()
     {
         _lastLineIsEmpty = false;
+        _indent = string.Empty;
         _b.Clear().Append( _header );
         _waitingForNewline = _header.Length > 0;
         return this;
@@ -168,9 +174,10 @@ public sealed partial class DocumentationTextBuilder
 
     /// <summary>
     /// Appends lines from an Xml element: &lt;c&gt;, &lt;code&gt; are transformed to ` and ``` markdown markers,
-    /// &lt;para&gt; introduces a blank line, code references are processed by <paramref name="codeRef"/> and the name
-    /// attribute of &lt;paramref&gt;/&lt;typeparamref&gt; is extracted. Any other elements are handled as "transparent"
-    /// elements. Consecutive empty lines are collapsed into a single empty line.
+    /// &lt;para&gt; is a paragraph, code references are processed by <paramref name="codeRef"/>, the name attribute of
+    /// &lt;paramref&gt;/&lt;typeparamref&gt; is extracted, the inline elements (&lt;b&gt;, &lt;strong&gt;, &lt;i&gt;,
+    /// &lt;em&gt;, &lt;u&gt;, &lt;a&gt;) stay in their line and a &lt;list&gt; is a Markdown list. Any other elements are
+    /// handled as "transparent" elements. Consecutive empty lines are collapsed into a single empty line.
     /// </summary>
     /// <param name="e">The documentation element. Ignored when null.</param>
     /// <param name="codeRef">The code reference handler. Defaults to <see cref="TextOnly"/>.</param>
@@ -196,7 +203,7 @@ public sealed partial class DocumentationTextBuilder
                             trimFirstLine = startNewLine = true;
                             break;
                         case "c":
-                            Append( "`", false );
+                            Append( "`", startNewLine );
                             AppendText( c.Value, false, true, false, false );
                             Append( "`", false );
                             trimFirstLine = startNewLine = false;
@@ -204,20 +211,48 @@ public sealed partial class DocumentationTextBuilder
                         case "para":
                             AppendEmptyLine();
                             AppendLinesFromXElement( c, codeRef, true, true );
+                            AppendEmptyLine();
                             trimFirstLine = startNewLine = true;
                             break;
                         case "seealso":
                         case "see":
-                            AppendCodeRef( e, c, codeRef );
+                            AppendCodeRef( e, c, codeRef, startNewLine );
                             trimFirstLine = startNewLine = false;
                             break;
                         case "paramref":
                         case "typeparamref":
-                            Append( (string)c.AttributeRequired( "name" ) );
+                            Append( (string)c.AttributeRequired( "name" ), startNewLine );
                             trimFirstLine = startNewLine = false;
                             break;
+                        case "b":
+                        case "strong":
+                            AppendInline( c, codeRef, startNewLine, "**", "**" );
+                            trimFirstLine = startNewLine = false;
+                            break;
+                        case "i":
+                        case "em":
+                            AppendInline( c, codeRef, startNewLine, "*", "*" );
+                            trimFirstLine = startNewLine = false;
+                            break;
+                        case "u":
+                            AppendInline( c, codeRef, startNewLine, "", "" );
+                            trimFirstLine = startNewLine = false;
+                            break;
+                        case "a":
+                            var href = c.Attribute( "href" )?.Value;
+                            if( string.IsNullOrWhiteSpace( href ) ) AppendInline( c, codeRef, startNewLine, "", "" );
+                            else if( string.IsNullOrWhiteSpace( c.Value ) ) Append( href, startNewLine );
+                            else AppendInline( c, codeRef, startNewLine, "[", $"]({href})" );
+                            trimFirstLine = startNewLine = false;
+                            break;
+                        case "list":
+                            AppendList( c, codeRef );
+                            trimFirstLine = startNewLine = true;
+                            break;
                         default:
-                            // Any other elements are "transparent": their lines are lifted.
+                            // Any other elements are "transparent": their lines are lifted. An empty one (an unknown
+                            // <inheritdoc/>) changes nothing but a <br/> ends its line.
+                            if( c.IsEmpty && c.Name.LocalName != "br" ) break;
                             AppendLinesFromXElement( c, codeRef, true, true );
                             trimFirstLine = startNewLine = true;
                             break;
@@ -232,7 +267,21 @@ public sealed partial class DocumentationTextBuilder
                     var text = t.Value;
                     bool newLine = startNewLine || (HasContentNode( n, before: true ) && StartsWithLineBreak( text ));
                     bool endLine = HasContentNode( n, before: false ) && EndsWithLineBreak( text );
-                    AppendText( text, trimFirstLine, true, newLine, endLine );
+                    if( string.IsNullOrWhiteSpace( text ) )
+                    {
+                        // A white space between two inline elements ("<c>a</c> <c>b</c>") separates them, a line break
+                        // between them ends the line. After the opening tag, it is the layout of the Xml.
+                        if( HasContentNode( n, before: true ) )
+                        {
+                            if( endLine ) _waitingForNewline = true;
+                            else if( !newLine && HasContentNode( n, before: false ) ) Append( " " );
+                        }
+                    }
+                    else
+                    {
+                        AppendText( text, trimFirstLine, true, newLine, endLine );
+                        trimFirstLine = startNewLine = false;
+                    }
                 }
             }
         }
@@ -260,26 +309,73 @@ public sealed partial class DocumentationTextBuilder
         }
     }
 
-    void AppendCodeRef( XElement e, XElement c, CodeRefHandler codeRef )
+    // An inline element: its content between its markers, in the current line (unless startNewLine is true).
+    void AppendInline( XElement c, CodeRefHandler codeRef, bool startNewLine, string open, string close )
+    {
+        if( open.Length > 0 )
+        {
+            Append( open, startNewLine );
+            startNewLine = false;
+        }
+        AppendLinesFromXElement( c, codeRef, true, startNewLine );
+        if( close.Length > 0 ) Append( close );
+    }
+
+    // A <list type="bullet|number|table">: each <listheader> and <item> starts with its marker ("- " or "1. "), its next
+    // lines are indented by the marker's width so that they stay in the item. A blank line ends the list: a text after it
+    // would otherwise continue its last item.
+    void AppendList( XElement list, CodeRefHandler codeRef )
+    {
+        bool numbered = (string?)list.Attribute( "type" ) == "number";
+        var outer = _indent;
+        int number = 0;
+        foreach( var item in list.Elements() )
+        {
+            if( item.Name.LocalName != "item" && item.Name.LocalName != "listheader" ) continue;
+            var marker = numbered ? $"{++number}. " : "- ";
+            _indent = outer;
+            Append( marker, true );
+            _indent = outer + new string( ' ', marker.Length );
+            var term = item.Element( "term" );
+            var description = item.Element( "description" );
+            if( term != null || description != null )
+            {
+                if( term != null ) AppendInline( term, codeRef, false, "**", "**" );
+                if( description != null )
+                {
+                    if( term != null ) Append( ": " );
+                    AppendLinesFromXElement( description, codeRef, true, false );
+                }
+            }
+            else
+            {
+                AppendLinesFromXElement( item, codeRef, true, false );
+            }
+        }
+        _indent = outer;
+        AppendEmptyLine();
+    }
+
+    void AppendCodeRef( XElement e, XElement c, CodeRefHandler codeRef, bool startNewLine )
     {
         var cref = c.Attribute( "cref" )?.Value;
         if( cref == null )
         {
             // A <see langword="null"/> or a <see href="..."/>.
             var text = c.Attribute( "langword" )?.Value ?? (string.IsNullOrWhiteSpace( c.Value ) ? c.Attribute( "href" )?.Value : c.Value);
-            if( text != null ) Append( c.Attribute( "langword" ) != null ? $"`{text}`" : text );
+            if( text != null ) Append( c.Attribute( "langword" ) != null ? $"`{text}`" : text, startNewLine );
             return;
         }
         if( cref[0] == '!' )
         {
-            Append( $"~~{cref}~~" );
+            Append( $"~~{cref}~~", startNewLine );
             return;
         }
         char kind = cref.Length > 1 && cref[1] == ':' ? cref[0] : '\0';
         if( kind != 'T' && kind != 'P' && kind != 'F' && kind != 'M' && kind != 'E' )
         {
             if( ThrowOnUnsupportedCodeRef ) Throw.CKException( $"Unsupported cref '{cref}' in element '{e}'." );
-            Append( kind == '\0' ? cref : cref.Substring( 2 ) );
+            Append( kind == '\0' ? cref : cref.Substring( 2 ), startNewLine );
             return;
         }
         string tName;
@@ -298,7 +394,7 @@ public sealed partial class DocumentationTextBuilder
             ++idx;
             mName = cref.Substring( idx, iPar - idx );
         }
-        Append( codeRef( kind, tName, mName, c.Value ) );
+        Append( codeRef( kind, tName, mName, c.Value ), startNewLine );
     }
 
     /// <summary>
@@ -484,7 +580,7 @@ public sealed partial class DocumentationTextBuilder
                     _b.Append( Environment.NewLine ).Append( _linePrefix );
                 }
                 if( !atStart ) _b.Append( Environment.NewLine );
-                _b.Append( _linePrefix );
+                _b.Append( _linePrefix ).Append( _indent );
                 _waitingForNewline = false;
             }
             if( _removeGetOrSetPrefix > 0 )

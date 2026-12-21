@@ -13,7 +13,7 @@ public class DocumentationTextBuilderTests
     {
         var b = new DocumentationTextBuilder();
         configure?.Invoke( b );
-        b.AppendSummaryAndRemarks( new[] { XElement.Parse( $"<member>{xml}</member>" ) } );
+        b.AppendSummaryAndRemarks( new[] { XElement.Parse( $"<member>{xml}</member>", LoadOptions.PreserveWhitespace ) } );
         return b.ToString().ReplaceLineEndings( "\n" );
     }
 
@@ -38,6 +38,112 @@ public class DocumentationTextBuilderTests
 
             Some remarks.
             """.ReplaceLineEndings( "\n" ) );
+    }
+
+    [Test]
+    public void inline_elements_stay_in_their_line()
+    {
+        Markdown( """
+            <summary>Uses <b>the</b> remote, <i>if</i> <em>any</em>, <strong>this</strong>, <u>that</u> and
+            <a href="https://example.com">the site</a>.</summary>
+            """ ).ShouldBe( """
+            Uses **the** remote, *if* *any*, **this**, that and
+            [the site](https://example.com).
+            """.ReplaceLineEndings( "\n" ) );
+    }
+
+    [Test]
+    public void an_element_after_a_block_starts_a_new_line()
+    {
+        Markdown( """<summary><para>A.</para><see cref="T:X.Y"/> starts a paragraph, <c>c</c> too.</summary>""" )
+            .ShouldBe( "A.\n\nY starts a paragraph, `c` too." );
+    }
+
+    [Test]
+    public void lists_become_markdown_lists()
+    {
+        // The documentation of CK.AppIdentity.AuthCenter.Remote's RemoteAuthCenterFeatureDriver (shortened).
+        Markdown( """
+            <summary>
+            The Remote side of the "AuthCenter" asymmetric feature (see <see cref="T:A.AuthCenterFeature"/>): a local party that doesn't
+            allow "AuthCenter" (in its "Local") uses <b>the</b> remote that allows "AuthCenterRemote", if any.
+            <para>
+            The model of the link (<see cref="T:A.AuthCenterRemoteConfiguration"/>) selects the mode in which the Authentication Center
+            is used:
+            <list type="bullet">
+              <item>by default, on its channel: the local party gets a <see cref="T:A.CrisAuthCenter"/> (shared with this remote) and a
+              <see cref="T:A.RemoteAuthCenter"/> (the Authentication Center is asked about the session of every proof);</item>
+              <item>
+              <c>"AuthCenterRemote": { "Anchored": true }</c>: the Authentication Center must have a trust anchor, the local party
+              gets a <see cref="T:A.CrisAuthCenter"/> and an <see cref="T:A.AnchoredAuthCenter"/>.
+              </item>
+            </list>
+            </para>
+            </summary>
+            """ ).ShouldBe( """
+            The Remote side of the "AuthCenter" asymmetric feature (see AuthCenterFeature): a local party that doesn't
+            allow "AuthCenter" (in its "Local") uses **the** remote that allows "AuthCenterRemote", if any.
+
+            The model of the link (AuthCenterRemoteConfiguration) selects the mode in which the Authentication Center
+            is used:
+            - by default, on its channel: the local party gets a CrisAuthCenter (shared with this remote) and a
+              RemoteAuthCenter (the Authentication Center is asked about the session of every proof);
+            - `"AuthCenterRemote": { "Anchored": true }`: the Authentication Center must have a trust anchor, the local party
+              gets a CrisAuthCenter and an AnchoredAuthCenter.
+            """.ReplaceLineEndings( "\n" ) );
+    }
+
+    [Test]
+    public void numbered_lists_terms_and_nested_lists()
+    {
+        Markdown( """
+            <summary>
+            Steps:
+            <list type="number">
+              <item><term>Dropped objects</term><description>An object is lost.</description></item>
+              <item>
+              <term><c>Run()</c></term>
+              <description>
+              runs it.
+              <para>Then it stops.</para>
+              </description>
+              </item>
+              <item>Nested:
+              <list type="bullet"><item>a</item><item>b</item></list>
+              </item>
+            </list>
+            After the list.
+            </summary>
+            """ ).ShouldBe( """
+            Steps:
+            1. **Dropped objects**: An object is lost.
+            2. **`Run()`**: runs it.
+
+               Then it stops.
+
+            3. Nested:
+               - a
+               - b
+
+            After the list.
+            """.ReplaceLineEndings( "\n" ) );
+    }
+
+    [Test]
+    public void list_items_are_indented_after_the_line_prefix()
+    {
+        var b = new DocumentationTextBuilder( "/**", " * " );
+        b.AppendLinesFromXElement( XElement.Parse( """
+            <summary>
+            Two:
+            <list type="bullet">
+            <item>first one
+            on two lines;</item>
+            <item>second.</item>
+            </list>
+            </summary>
+            """, LoadOptions.PreserveWhitespace ) );
+        b.ToString().ReplaceLineEndings( "\n" ).ShouldBe( "/**\n * Two:\n * - first one\n *   on two lines;\n * - second." );
     }
 
     [Test]
