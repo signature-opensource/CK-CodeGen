@@ -211,7 +211,7 @@ public sealed partial class DocumentationTextBuilder
                         case "para":
                             AppendEmptyLine();
                             AppendLinesFromXElement( c, codeRef, true, true );
-                            AppendEmptyLine();
+                            if( HasContentAfter( c ) ) AppendEmptyLine();
                             trimFirstLine = startNewLine = true;
                             break;
                         case "seealso":
@@ -247,6 +247,8 @@ public sealed partial class DocumentationTextBuilder
                             break;
                         case "list":
                             AppendList( c, codeRef );
+                            // A text after the list would otherwise continue its last item.
+                            if( HasContentAfter( c ) ) AppendEmptyLine();
                             trimFirstLine = startNewLine = true;
                             break;
                         default:
@@ -287,6 +289,17 @@ public sealed partial class DocumentationTextBuilder
         }
         return this;
 
+        // The empty line that ends a block (a <para>, a <list>) separates it from what follows in its element: when it
+        // is the last one, the caller decides what comes next (a "@returns" line follows a TypeScript @param).
+        static bool HasContentAfter( XNode n )
+        {
+            for( var x = n.NextNode; x != null; x = x.NextNode )
+            {
+                if( x is XElement || (x is XText t && !string.IsNullOrWhiteSpace( t.Value )) ) return true;
+            }
+            return false;
+        }
+
         static bool HasContentNode( XNode n, bool before )
         {
             for( var x = before ? n.PreviousNode : n.NextNode; x != null; x = before ? x.PreviousNode : x.NextNode )
@@ -322,8 +335,7 @@ public sealed partial class DocumentationTextBuilder
     }
 
     // A <list type="bullet|number|table">: each <listheader> and <item> starts with its marker ("- " or "1. "), its next
-    // lines are indented by the marker's width so that they stay in the item. A blank line ends the list: a text after it
-    // would otherwise continue its last item.
+    // lines are indented by the marker's width so that they stay in the item.
     void AppendList( XElement list, CodeRefHandler codeRef )
     {
         bool numbered = (string?)list.Attribute( "type" ) == "number";
@@ -353,7 +365,6 @@ public sealed partial class DocumentationTextBuilder
             }
         }
         _indent = outer;
-        AppendEmptyLine();
     }
 
     void AppendCodeRef( XElement e, XElement c, CodeRefHandler codeRef, bool startNewLine )

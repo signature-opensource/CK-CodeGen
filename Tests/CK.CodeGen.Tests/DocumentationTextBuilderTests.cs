@@ -60,6 +60,21 @@ public class DocumentationTextBuilderTests
     }
 
     [Test]
+    public void a_last_paragraph_or_list_ends_with_its_element()
+    {
+        // The empty line that ends a <para> or a <list> separates it from what follows in its element only: the next
+        // line that the caller appends (a "@returns" in a TypeScript comment) follows it.
+        var b = new DocumentationTextBuilder();
+        b.AppendLinesFromXElement( XElement.Parse( "<param>The string.\n<para>Just like in summary.</para>\n</param>", LoadOptions.PreserveWhitespace ) )
+         .AppendLine( "@returns The value.", true );
+        b.ToString().ReplaceLineEndings( "\n" ).ShouldBe( "The string.\n\nJust like in summary.\n@returns The value." );
+        b.Reset()
+         .AppendLinesFromXElement( XElement.Parse( "<param>Two:\n<list type=\"bullet\"><item>a</item><item>b</item></list>\n</param>", LoadOptions.PreserveWhitespace ) )
+         .AppendLine( "@returns The value.", true );
+        b.ToString().ReplaceLineEndings( "\n" ).ShouldBe( "Two:\n- a\n- b\n@returns The value." );
+    }
+
+    [Test]
     public void lists_become_markdown_lists()
     {
         // The documentation of CK.AppIdentity.AuthCenter.Remote's RemoteAuthCenterFeatureDriver (shortened).
@@ -120,7 +135,6 @@ public class DocumentationTextBuilderTests
             2. **`Run()`**: runs it.
 
                Then it stops.
-
             3. Nested:
                - a
                - b
